@@ -1,0 +1,757 @@
+// prisma/schema.prisma
+// FitFlow Enterprise SaaS Database Model - PostgreSQL Engine
+// Configured with full Multi-Tenancy, RBAC, Soft Delete, Auditing, and Concurrency Control.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN_GERAL
+  ACADEMIA
+  PROFESSOR
+  PERSONAL_TRAINER
+  ALUNO
+  NUTRICIONISTA
+  PARCEIRO
+  VISITANTE
+}
+
+enum GymPlan {
+  STARTER
+  BASIC
+  PROFESSIONAL
+  BUSINESS
+  ENTERPRISE
+  PRO
+}
+
+enum GymStatus {
+  ATIVO
+  PENDENTE
+  INATIVO
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  UNPAID
+  TRIALING
+}
+
+enum PaymentMethod {
+  MERCADO_PAGO
+  CREDIT_CARD
+  PIX
+  BOLETO
+}
+
+enum PaymentStatus {
+  PAID
+  PENDING
+  FAILED
+  REFUNDED
+}
+
+enum ProductCategory {
+  SUPLEMENTO
+  VESTUARIO
+  EQUIPAMENTO
+  CONSULTORIA
+  E_BOOK
+}
+
+enum ExerciseLevel {
+  INICIANTE
+  INTERMEDIARIO
+  AVANCADO
+}
+
+enum LeagueName {
+  BRONZE
+  PRATA
+  OURO
+  DIAMANTE
+  LENDARIO
+}
+
+// =========================================================================
+// 1. CORE MULTI-TENANCY & ORG STRUCTURE
+// =========================================================================
+
+model Gym {
+  id            String             @id @default(uuid())
+  name          String
+  cnpj          String?            @unique
+  location      String
+  plan          GymPlan            @default(BASIC)
+  status        GymStatus          @default(ATIVO)
+  revenue       Decimal            @default(0.00) @db.Decimal(12, 2)
+  membersCount  Int                @default(0)
+  trainersCount Int                @default(0)
+  
+  // Auditing & Concurrency Control
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+  deletedAt     DateTime?          @map("deleted_at")
+  createdBy     String?            @map("created_by")
+  updatedBy     String?            @map("updated_by")
+  version       Int                @default(1)
+
+  // Relations
+  units         GymUnit[]
+  users         User[]
+  workouts      Workout[]
+  socialPosts   SocialPost[]
+  products      Product[]
+  subscriptions Subscription[]
+  auditLogs     AuditLog[]
+  systemSettings SystemSetting[]
+
+  @@index([status])
+  @@index([deletedAt])
+  @@map("gyms")
+}
+
+model GymUnit {
+  id          String    @id @default(uuid())
+  gymId       String    @map("gym_id")
+  name        String
+  address     String
+  phone       String?
+  isActive    Boolean   @default(true) @map("is_active")
+
+  // Auditing & Concurrency Control
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+  createdBy   String?   @map("created_by")
+  updatedBy   String?   @map("updated_by")
+  version     Int       @default(1)
+
+  // Relations
+  gym         Gym       @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  users       User[]
+
+  @@index([gymId])
+  @@index([deletedAt])
+  @@map("gym_units")
+}
+
+// =========================================================================
+// 2. USER AUTHENTICATION & RBAC
+// =========================================================================
+
+model User {
+  id              String         @id @default(uuid())
+  email           String         @unique
+  passwordHash    String?        @map("password_hash")
+  name            String
+  avatar          String?
+  role            UserRole       @default(ALUNO)
+  gymId           String?        @map("gym_id")
+  unitId          String?        @map("unit_id")
+  approved        Boolean        @default(true) // Required for instructor flow
+  isTwoFactorEnabled Boolean     @default(false) @map("is_two_factor_enabled")
+  twoFactorSecret String?        @map("two_factor_secret")
+
+  // Auditing & Concurrency Control
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+  deletedAt       DateTime?      @map("deleted_at")
+  createdBy       String?        @map("created_by")
+  updatedBy       String?        @map("updated_by")
+  version         Int            @default(1)
+
+  // Relations
+  gym             Gym?           @relation(fields: [gymId], references: [id], onDelete: SetNull)
+  unit            GymUnit?       @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  sessions        Session[]
+  devices         Device[]
+  trainerProfile  TrainerProfile?
+  nutritionistProfile NutritionistProfile?
+  studentProfile  StudentProfile?
+  
+  // App modules relations
+  workoutsCreated Workout[]      @relation("TrainerWorkouts")
+  activityLogs    WorkoutLog[]
+  socialPosts     SocialPost[]
+  socialLikes     SocialLike[]
+  socialComments  SocialComment[]
+  chatMessages    ChatMessage[]
+  orders          Order[]
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+
+  // Gamification Join tables
+  achievements    UserAchievement[]
+  missions        UserMission[]
+
+  @@index([email])
+  @@index([role])
+  @@index([gymId])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  refreshToken String   @unique @map("refresh_token")
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  expiresAt    DateTime @map("expires_at")
+  isRevoked    Boolean  @default(false) @map("is_revoked")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Device {
+  id         String    @id @default(uuid())
+  userId     String    @map("user_id")
+  deviceToken String   @map("device_token")
+  os         String?
+  model      String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceToken])
+  @@map("devices")
+}
+
+// =========================================================================
+// 3. SPECIALIZED USER PROFILES
+// =========================================================================
+
+model TrainerProfile {
+  id           String    @id @default(uuid())
+  userId       String    @unique @map("user_id")
+  cref         String    @unique // Professional certification
+  specialties  String[]
+  bio          String?
+  rating       Decimal   @default(5.0) @db.Decimal(3, 2)
+  isAvailable  Boolean   @default(true) @map("is_available")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("trainer_profiles")
+}
+
+model NutritionistProfile {
+  id           String    @id @default(uuid())
+  userId       String    @unique @map("user_id")
+  crn          String    @unique // Professional certification
+  bio          String?
+  rating       Decimal   @default(5.0) @db.Decimal(3, 2)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("nutritionist_profiles")
+}
+
+model StudentProfile {
+  id            String             @id @default(uuid())
+  userId        String             @unique @map("user_id")
+  weight        Decimal?           @db.Decimal(5, 2) // kg
+  height        Decimal?           @db.Decimal(3, 2) // m
+  imc           Decimal?           @db.Decimal(4, 1)
+  bodyFat       Decimal?           @map("body_fat") @db.Decimal(4, 1) // %
+  muscleMass    Decimal?           @map("muscle_mass") @db.Decimal(4, 1) // %
+  bodyWater     Decimal?           @map("body_water") @db.Decimal(4, 1) // %
+  target        String?            // "Hipertrofia", "Emagrecimento", etc.
+  
+  // Gamification status
+  level         Int                @default(1)
+  xp            Int                @default(0)
+  fitCoins      Int                @default(0) @map("fit_coins")
+  streak        Int                @default(0)
+  league        LeagueName         @default(BRONZE)
+  dailySpinUsed Boolean            @default(false) @map("daily_spin_used")
+  avatarTitle   String?            @map("avatar_title")
+
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workouts      Workout[]
+  assessments   PhysicalAssessment[]
+  dietPlans     DietPlan[]
+  waterLogs     WaterLog[]
+
+  @@map("student_profiles")
+}
+
+// =========================================================================
+// 4. WORKOUTS, EXERCISES & TRAINING PROGRESSION
+// =========================================================================
+
+model Exercise {
+  id                 String             @id @default(uuid())
+  name               String             @unique
+  targetGroup        String             @map("target_group") // "Peito", "Costas", etc.
+  equipment          String             // "Halter", "Barra", etc.
+  level              ExerciseLevel      @default(INTERMEDIARIO)
+  executionCorrect   String             @map("execution_correct")
+  executionIncorrect String             @map("execution_incorrect")
+  alternatives       String[]
+  imageUrl           String?            @map("image_url")
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  workoutExercises   WorkoutExercise[]
+
+  @@map("exercises")
+}
+
+model Workout {
+  id            String             @id @default(uuid())
+  gymId         String             @map("gym_id")
+  studentId     String             @map("student_id")
+  trainerId     String             @map("trainer_id")
+  trainerName   String             @map("trainer_name")
+  name          String
+  description   String?
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+  deletedAt     DateTime?          @map("deleted_at")
+  lastPerformed DateTime?          @map("last_performed")
+
+  // Relations
+  gym           Gym                @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  student       StudentProfile     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  trainer       User               @relation("TrainerWorkouts", fields: [trainerId], references: [id], onDelete: Cascade)
+  exercises     WorkoutExercise[]
+  logs          WorkoutLog[]
+
+  @@index([gymId])
+  @@index([studentId])
+  @@index([deletedAt])
+  @@map("workouts")
+}
+
+model WorkoutExercise {
+  id           String    @id @default(uuid())
+  workoutId    String    @map("workout_id")
+  exerciseId   String    @map("exercise_id")
+  exerciseName String    @map("exercise_name")
+  sets         Int       @default(3)
+  reps         String    // e.g. "8-10" or "Até a falha"
+  load         Int       @default(0) // kg
+  notes        String?
+  orderIndex   Int       @default(0) @map("order_index")
+
+  workout      Workout   @relation(fields: [workoutId], references: [id], onDelete: Cascade)
+  exercise     Exercise  @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+
+  @@map("workout_exercises")
+}
+
+model WorkoutLog {
+  id               String          @id @default(uuid())
+  studentId        String          @map("student_id")
+  gymId            String          @map("gym_id")
+  workoutId        String          @map("workout_id")
+  workoutName      String          @map("workout_name")
+  durationMin      Int             @map("duration_min")
+  xpEarned         Int             @map("xp_earned")
+  coinsEarned      Int             @map("coins_earned")
+  weightLoadedSum  Int             @map("weight_loaded_sum")
+  date             DateTime        @default(now())
+
+  student          User            @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  workout          Workout         @relation(fields: [workoutId], references: [id], onDelete: Cascade)
+
+  @@index([studentId])
+  @@index([date])
+  @@map("workout_logs")
+}
+
+model PhysicalAssessment {
+  id             String          @id @default(uuid())
+  studentId      String          @map("student_id")
+  assessorId     String          @map("assessor_id") // ID of trainer who assessed
+  date           DateTime        @default(now())
+  
+  // Body metrics
+  weight         Decimal         @db.Decimal(5, 2)
+  height         Decimal         @db.Decimal(3, 2)
+  bodyFat        Decimal         @map("body_fat") @db.Decimal(4, 1)
+  muscleMass     Decimal         @map("muscle_mass") @db.Decimal(4, 1)
+  visceralFat    Int             @map("visceral_fat")
+  
+  // Circumferences (cm)
+  chest          Decimal?        @db.Decimal(5, 1)
+  waist          Decimal?        @db.Decimal(5, 1)
+  abdomen        Decimal?        @db.Decimal(5, 1)
+  bicepsLeft     Decimal?        @map("biceps_left") @db.Decimal(4, 1)
+  bicepsRight    Decimal?        @map("biceps_right") @db.Decimal(4, 1)
+  thighLeft      Decimal?        @map("thigh_left") @db.Decimal(4, 1)
+  thighRight     Decimal?        @map("thigh_right") @db.Decimal(4, 1)
+  
+  notes          String?
+  createdAt      DateTime        @default(now()) @map("created_at")
+
+  student        StudentProfile  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId])
+  @@map("physical_assessments")
+}
+
+// =========================================================================
+// 5. NUTRITION IA & DIET PERIODIZATION
+// =========================================================================
+
+model DietPlan {
+  id            String             @id @default(uuid())
+  studentId     String             @map("student_id")
+  nutritionistId String?           @map("nutritionist_id")
+  name          String             // e.g. "Dieta Offseason", "Dieta de Definição"
+  caloriesTarget Int               @map("calories_target")
+  proteinTarget  Int               @map("protein_target") // grams
+  carbsTarget    Int               @map("carbs_target")   // grams
+  fatTarget      Int               @map("fat_target")     // grams
+  isActive      Boolean            @default(true) @map("is_active")
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+
+  student       StudentProfile     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  meals         Meal[]
+
+  @@index([studentId])
+  @@map("diet_plans")
+}
+
+model Meal {
+  id         String     @id @default(uuid())
+  dietPlanId String     @map("diet_plan_id")
+  name       String     // "Café da Manhã", "Almoço", etc.
+  time       String     // e.g., "08:00"
+  orderIndex Int        @default(0) @map("order_index")
+
+  dietPlan   DietPlan   @relation(fields: [dietPlanId], references: [id], onDelete: Cascade)
+  items      MealItem[]
+
+  @@map("meals")
+}
+
+model MealItem {
+  id          String   @id @default(uuid())
+  mealId      String   @map("meal_id")
+  foodName    String   @map("food_name")
+  quantity    String   // e.g., "150g", "2 colheres", "4 unidades"
+  calories    Int      @default(0)
+  protein     Decimal  @default(0) @db.Decimal(5, 1)
+  carbs       Decimal  @default(0) @db.Decimal(5, 1)
+  fat         Decimal  @default(0) @db.Decimal(5, 1)
+
+  meal        Meal     @relation(fields: [mealId], references: [id], onDelete: Cascade)
+
+  @@map("meal_items")
+}
+
+model WaterLog {
+  id        String         @id @default(uuid())
+  studentId String         @map("student_id")
+  amountMl  Int            @map("amount_ml")
+  date      DateTime       @default(now())
+
+  student   StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId])
+  @@map("water_logs")
+}
+
+// =========================================================================
+// 6. FINANCES, BILLING & SUBSCRIPTIONS
+// =========================================================================
+
+model Subscription {
+  id                   String             @id @default(uuid())
+  gymId                String             @map("gym_id")
+  status               SubscriptionStatus @default(ACTIVE)
+  stripeSubscriptionId String?            @unique @map("stripe_subscription_id")
+  priceId              String?            @map("price_id")
+  currentPeriodStart   DateTime           @map("current_period_start")
+  currentPeriodEnd     DateTime           @map("current_period_end")
+  cancelAtPeriodEnd    Boolean            @default(false) @map("cancel_at_period_end")
+
+  gym                  Gym                @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  payments             Payment[]
+
+  @@index([gymId])
+  @@map("subscriptions")
+}
+
+model Payment {
+  id             String        @id @default(uuid())
+  subscriptionId String        @map("subscription_id")
+  amount         Decimal       @db.Decimal(10, 2)
+  currency       String        @default("BRL")
+  status         PaymentStatus @default(PAID)
+  method         PaymentMethod @default(MERCADO_PAGO)
+  transactionId  String?       @unique @map("transaction_id")
+  dueDate        DateTime      @map("due_date")
+  paidAt         DateTime?     @map("paid_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  subscription   Subscription  @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([subscriptionId])
+  @@map("payments")
+}
+
+// =========================================================================
+// 7. PRODUCT MARKETPLACE
+// =========================================================================
+
+model Product {
+  id           String          @id @default(uuid())
+  gymId        String?         @map("gym_id") // If null, global marketplace product
+  name         String
+  description  String
+  price        Decimal         @db.Decimal(10, 2) // Price in R$
+  priceInCoins Int             @map("price_in_coins") // FitCoins cost
+  image        String
+  category     ProductCategory @default(SUPLEMENTO)
+  rating       Decimal         @default(4.5) @db.Decimal(3, 2)
+  vendor       String
+  stock        Int             @default(99)
+
+  gym          Gym?            @relation(fields: [gymId], references: [id], onDelete: SetNull)
+  orderItems   OrderItem[]
+
+  @@index([gymId])
+  @@map("products")
+}
+
+model Order {
+  id          String      @id @default(uuid())
+  userId      String      @map("user_id")
+  totalAmount Decimal     @map("total_amount") @db.Decimal(10, 2)
+  coinsSpent  Int         @default(0) @map("coins_spent")
+  status      String      @default("COMPLETED") // "PENDING", "COMPLETED"
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       OrderItem[]
+
+  @@index([userId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String   @id @default(uuid())
+  orderId   String   @map("order_id")
+  productId String   @map("product_id")
+  quantity  Int      @default(1)
+  price     Decimal  @db.Decimal(10, 2)
+
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@map("order_items")
+}
+
+// =========================================================================
+// 8. SOCIAL COMMUNITY FEED
+// =========================================================================
+
+model SocialPost {
+  id        String          @id @default(uuid())
+  gymId     String          @map("gym_id")
+  userId    String          @map("user_id")
+  content   String
+  imageUrl  String?         @map("image_url")
+  createdAt DateTime        @default(now()) @map("created_at")
+
+  gym       Gym             @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  author    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  likes     SocialLike[]
+  comments  SocialComment[]
+
+  @@index([gymId])
+  @@index([userId])
+  @@map("social_posts")
+}
+
+model SocialLike {
+  id        String     @id @default(uuid())
+  postId    String     @map("post_id")
+  userId    String     @map("user_id")
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  post      SocialPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@map("social_likes")
+}
+
+model SocialComment {
+  id        String     @id @default(uuid())
+  postId    String     @map("post_id")
+  userId    String     @map("user_id")
+  content   String
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  post      SocialPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([postId])
+  @@map("social_comments")
+}
+
+// =========================================================================
+// 9. CHATS & MESSAGES
+// =========================================================================
+
+model ChatRoom {
+  id          String        @id @default(uuid())
+  studentId   String        @map("student_id")
+  trainerId   String?       @map("trainer_id") // Null means generic AI Coach
+  roomType    String        @default("COACH_IA") // "COACH_IA", "NUTRI_IA", "HUMANO"
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  messages    ChatMessage[]
+
+  @@map("chat_rooms")
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid())
+  roomId    String   @map("room_id")
+  senderId  String?  @map("sender_id") // Null if generated by AI
+  sender    String   // "user", "coach", "nutri"
+  text      String
+  timestamp DateTime @default(now())
+
+  room      ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User?    @relation(fields: [senderId], references: [id], onDelete: SetNull)
+
+  @@map("chat_messages")
+}
+
+// =========================================================================
+// 10. GAMIFICATION REWARDS
+// =========================================================================
+
+model Achievement {
+  id          String            @id @default(uuid())
+  title       String            @unique
+  description String
+  icon        String            // Lucide Icon name
+  xpReward    Int               @default(100) @map("xp_reward")
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  users       UserAchievement[]
+
+  @@map("achievements")
+}
+
+model UserAchievement {
+  id            String      @id @default(uuid())
+  userId        String      @map("user_id")
+  achievementId String      @map("achievement_id")
+  unlockedAt    DateTime    @default(now()) @map("unlocked_at")
+
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement   Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, achievementId])
+  @@map("user_achievements")
+}
+
+model Mission {
+  id          String        @id @default(uuid())
+  description String
+  rewardXP    Int           @map("reward_xp")
+  rewardCoins Int           @map("reward_coins")
+  target      Int           @default(1) // Goal e.g. train 3 times
+  isActive    Boolean       @default(true) @map("is_active")
+
+  users       UserMission[]
+
+  @@map("missions")
+}
+
+model UserMission {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  missionId String   @map("mission_id")
+  progress  Int      @default(0)
+  completed Boolean  @default(false)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mission   Mission  @relation(fields: [missionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, missionId])
+  @@map("user_missions")
+}
+
+// =========================================================================
+// 11. AUDIT, LOGS, SECURITY & CONFIG
+// =========================================================================
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?  @map("user_id")
+  gymId      String?  @map("gym_id")
+  action     String   // "CREATE_USER", "DELETE_WORKOUT", "PROCESS_PAYMENT"
+  entity     String   // "USER", "WORKOUT", "SUBSCRIPTION"
+  entityId   String?  @map("entity_id")
+  details    Json?    // Custom payload
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  gym        Gym?     @relation(fields: [gymId], references: [id], onDelete: SetNull)
+
+  @@index([gymId])
+  @@index([userId])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  title      String
+  message    String
+  type       String   // "PUSH", "EMAIL", "WHATSAPP"
+  read       Boolean  @default(false)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("notifications")
+}
+
+model SystemSetting {
+  id        String   @id @default(uuid())
+  gymId     String?  @map("gym_id") // Null means global config
+  key       String   @unique
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  gym       Gym?     @relation(fields: [gymId], references: [id], onDelete: Cascade)
+
+  @@map("system_settings")
+}

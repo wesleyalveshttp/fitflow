@@ -1,0 +1,6 @@
+{
+  "name": "FitFlow",
+  "description": "FitFlow is a premium, gamified SaaS platform for gyms, personal trainers, and students, featuring AI Coach, social feeds, and digital workouts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
