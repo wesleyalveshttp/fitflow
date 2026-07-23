@@ -8,7 +8,7 @@ import { User, UserRole } from '../types';
 import { 
   Dumbbell, Shield, GraduationCap, User as UserIcon, 
   Lock, Mail, ArrowRight, ArrowLeft, Sparkles, AlertCircle, CheckCircle, Info,
-  Scale, QrCode, Award, Activity, Ruler, Target, HeartPulse, UserCheck, Plus, Building
+  Scale, QrCode, Award, Activity, Ruler, Target, HeartPulse, UserCheck, Plus, Building, Trophy
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -53,6 +53,19 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
       .catch(err => console.error(err));
   }, []);
   
+  // Sync initialQrCodeData when prop changes
+  React.useEffect(() => {
+    if (initialQrCodeData) {
+      setLocalQrCodeData(initialQrCodeData);
+      setTab('register');
+      setRegRole('ALUNO');
+      setRegStep(2);
+      if (initialQrCodeData.target) {
+        setRegTarget(initialQrCodeData.target);
+      }
+    }
+  }, [initialQrCodeData]);
+
   // Physical Metrics (if ALUNO)
   const [regWeight, setRegWeight] = useState('78');
   const [regHeight, setRegHeight] = useState('1.75');
@@ -68,43 +81,6 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
   const [success, setSuccess] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showQrSimulator, setShowQrSimulator] = useState(false);
-
-  // Quick select demo users
-  const demoUsers = [
-    { name: 'Wesley Alves (Aluno)', email: 'wesleypmalves@gmail.com', role: 'ALUNO', icon: UserIcon, desc: 'Ver app de treino' },
-    { name: "Carlos Oliveira (Prof. Pendente)", email: "carlos.personal@fitflow.app", role: "PROFESSOR", icon: GraduationCap, desc: 'Professor Aguardando Aprovação' },
-    { name: "Prof. Felipe Silva (Aprovado)", email: "felipe.personal@fitflow.app", role: "PROFESSOR", icon: GraduationCap, desc: 'Ver painel de treino' },
-    { name: "Mariana Santos (Academia)", email: "mariana.owner@fitflow.app", role: "ACADEMIA", icon: Shield, desc: 'Ver controle de unidades' }
-  ];
-
-  const handleDemoLogin = async (email: string) => {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await fetch('/api/state');
-      const data = await res.json();
-      const matchedUser = data.users.find((u: User) => u.email === email);
-      
-      if (matchedUser) {
-        // Block unapproved professors
-        if (matchedUser.role === 'PROFESSOR' && matchedUser.approved === false) {
-          setError(`Acesso Pendente: O cadastro do Prof. ${matchedUser.name} ainda não foi aprovado pelo dono da academia (Mariana Santos). Use a conta de Mariana Santos (Academia) para aprová-lo no painel 'Academia Hub' primeiro.`);
-          setLoading(false);
-          return;
-        }
-        setSuccess(`Acesso concedido como ${matchedUser.name}!`);
-        setTimeout(() => {
-          onLoginSuccess(matchedUser);
-        }, 800);
-      } else {
-        setError('Usuário demo não encontrado.');
-      }
-    } catch (err) {
-      setError('Erro ao conectar com o servidor demo.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,7 +104,13 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
       if (matchedUser) {
         // Block unapproved professors
         if (matchedUser.role === 'PROFESSOR' && matchedUser.approved === false) {
-          setError(`Acesso Pendente: O cadastro do Prof. ${matchedUser.name} ainda não foi aprovado pelo dono da academia (Mariana Santos). Por favor, peça para Mariana aprovar seu cadastro na aba de 'Professores' no dashboard 'Academia Hub'.`);
+          setError(`Acesso Pendente: O cadastro do Prof. ${matchedUser.name} ainda não foi aprovado pelo dono da academia. Por favor, peça para o administrador aprovar seu cadastro na aba de 'Professores'.`);
+          setLoading(false);
+          return;
+        }
+        // Block unapproved students
+        if (matchedUser.role === 'ALUNO' && matchedUser.approved === false) {
+          setError(`Acesso Pendente: Sua matrícula ainda não foi aprovada pelo dono ou administrador da academia. O seu login e senha serão liberados assim que o proprietário aprovar sua solicitação.`);
           setLoading(false);
           return;
         }
@@ -137,7 +119,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
           onLoginSuccess(matchedUser);
         }, 1000);
       } else {
-        setError('E-mail ou senha incorretos. Dica: use os botões de acesso rápido.');
+        setError('E-mail ou senha incorretos. Por favor, verifique suas credenciais.');
       }
     } catch (err) {
       setError('Erro de conexão com o servidor.');
@@ -244,7 +226,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
           ? "https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&q=80&w=150"
           : "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=150",
         role: regRole,
-        gymId: isOwner ? newGymId : isProf ? regGymId : (localQrCodeData?.gymId || "gym-1"),
+        gymId: isOwner ? newGymId : isProf ? regGymId : (localQrCodeData?.gymId || regGymId || "gym-1"),
         ...(isProf ? {
           approved: false, // NEW PROFESSORS MUST BE APPROVED BY OWNER!
           level: 1,
@@ -271,7 +253,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
           missions: [],
           dailySpinUsed: false
         } : {
-          approved: true, // Approved immediately upon scanning owner's QR Code!
+          approved: false, // Student Registration requires Gym Owner Approval!
           weight: weightNum,
           height: heightNum,
           imc: imcNum,
@@ -321,10 +303,14 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
             setSuccess(null);
           }, 4000);
         } else {
-          setSuccess(`Matrícula realizada via QR Code com sucesso! Você ganhou +${localQrCodeData?.bonus} FitCoins de bônus! Conectando...`);
+          const matchedGymName = gymsList.find(g => g.id === (localQrCodeData?.gymId || regGymId))?.name || "sua academia";
+          setSuccess(`Matrícula realizada com sucesso! Sua solicitação foi enviada para o dono da academia (${matchedGymName}). Assim que ele aprovar no painel de gestão, seu acesso e login serão liberados!`);
           setTimeout(() => {
-            onLoginSuccess(newUser as User);
-          }, 1500);
+            setTab('login');
+            setLoginEmail(regEmail);
+            setError(null);
+            setSuccess(null);
+          }, 6000);
         }
       } else {
         setError('Erro ao salvar dados de cadastro.');
@@ -371,8 +357,8 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
   }
 
   return (
-    <div id="auth-page-container" className="absolute inset-0 bg-[#070707] z-50 flex flex-col p-4 md:p-8 overflow-y-auto scrollbar-none justify-center items-center">
-      <div className="w-full max-w-4xl bg-[#111112] border border-white/5 rounded-2xl overflow-hidden shadow-2xl flex flex-col md:flex-row my-auto">
+    <div id="auth-page-container" className="fixed inset-0 bg-[#070707]/98 backdrop-blur-md z-50 overflow-y-auto p-4 md:p-8 flex justify-center items-center">
+      <div className="w-full max-w-4xl bg-[#111112] border border-white/5 rounded-2xl overflow-hidden shadow-2xl flex flex-col md:flex-row my-auto shrink-0">
         
         {/* Left Side: Brand Visuals and Quick Access */}
         <div className="md:w-5/12 bg-gradient-to-b from-blue-950/40 via-[#121212] to-black p-6 sm:p-8 flex flex-col justify-between border-b md:border-b-0 md:border-r border-white/10">
@@ -391,43 +377,50 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
               </span>
             </h2>
             <p className="text-xs text-gray-400 mt-2">
-              Selecione uma conta de teste existente para acesso instantâneo ou crie uma nova conta personalizada.
+              Cadastre sua academia ou acesse seu perfil de professor/aluno para iniciar sua jornada fitness de alta performance.
             </p>
 
-            {/* Quick Demo logins */}
-            <div className="mt-6 space-y-2.5">
-              <span className="text-[10px] font-mono text-gray-500 block uppercase tracking-wider">Acesso Rápido Demo (1-Click)</span>
-              {demoUsers.map((user, idx) => {
-                const Icon = user.icon;
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleDemoLogin(user.email)}
-                    disabled={loading}
-                    className="w-full p-3 bg-white/5 hover:bg-white/10 border border-white/5 rounded-xl text-left flex items-center justify-between transition-all group cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-400 group-hover:bg-blue-500 group-hover:text-white transition-all">
-                        <Icon className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-gray-200">{user.name}</h4>
-                        <p className="text-[10px] text-gray-500">{user.desc}</p>
-                      </div>
-                    </div>
-                    <ArrowRight className="w-3.5 h-3.5 text-gray-600 group-hover:text-blue-400 group-hover:translate-x-1 transition-all" />
-                  </button>
-                );
-              })}
+            {/* Premium Features Highlights */}
+            <div className="mt-8 space-y-4">
+              <span className="text-[10px] font-mono text-gray-500 block uppercase tracking-wider">Recursos da Plataforma</span>
+              
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-400 shrink-0 mt-0.5">
+                  <Shield className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-gray-200">Painel Administrativo</h4>
+                  <p className="text-[10px] text-gray-400">Controle completo de unidades, matrículas e aprovações.</p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-gray-200">Coach IA Integrado</h4>
+                  <p className="text-[10px] text-gray-400">Geração de periodizações inteligentes e recomendação de cargas.</p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <div className="w-6 h-6 rounded-lg bg-amber-500/10 flex items-center justify-center text-amber-400 shrink-0 mt-0.5">
+                  <Trophy className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-gray-200">Gamificação Ativa</h4>
+                  <p className="text-[10px] text-gray-400">Engajamento incomparável com XP, Ligas e FitCoins de verdade.</p>
+                </div>
+              </div>
             </div>
           </div>
 
           <div className="mt-8 pt-4 border-t border-white/5 text-[10px] text-gray-500 flex justify-between items-center">
-            <span>FitFlow MVP v1.0</span>
+            <span>FitFlow Premium SaaS</span>
             <button 
               onClick={onCancel}
-              className="text-gray-400 hover:text-white transition-colors"
+              className="text-gray-400 hover:text-white transition-colors cursor-pointer"
             >
               Voltar ao Site
             </button>
@@ -500,11 +493,11 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
           )}
 
           {tab === 'login' ? (
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={handleLogin} className="space-y-5">
               <div>
-                <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase">Endereço de E-mail</label>
+                <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Endereço de E-mail</label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                   <input
                     id="login-email-input"
                     type="email"
@@ -512,15 +505,15 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
                     disabled={loading}
-                    className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase">Senha de Acesso</label>
+                <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Senha de Acesso</label>
                 <div className="relative">
-                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                   <input
                     id="login-password-input"
                     type="password"
@@ -528,7 +521,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
                     disabled={loading}
-                    className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                   />
                 </div>
               </div>
@@ -538,7 +531,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                   id="submit-login"
                   type="submit"
                   disabled={loading}
-                  className="w-full py-3 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white font-bold text-xs tracking-wider uppercase rounded-xl transition-all cursor-pointer shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2"
+                  className="w-full py-3.5 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white font-bold text-sm tracking-wider uppercase rounded-xl transition-all cursor-pointer shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2"
                 >
                   {loading ? 'Validando Acesso...' : 'Acessar Plataforma'}
                   <ArrowRight className="w-4 h-4" />
@@ -557,9 +550,9 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     className="space-y-4"
                   >
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Nome Completo</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Nome Completo</label>
                       <div className="relative">
-                        <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                        <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                         <input
                           id="register-name-input"
                           type="text"
@@ -567,16 +560,16 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                           value={regName}
                           onChange={(e) => setRegName(e.target.value)}
                           disabled={loading}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                         />
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Endereço de E-mail</label>
+                        <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Endereço de E-mail</label>
                         <div className="relative">
-                          <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                          <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                           <input
                             id="register-email-input"
                             type="email"
@@ -584,15 +577,15 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                             value={regEmail}
                             onChange={(e) => setRegEmail(e.target.value)}
                             disabled={loading}
-                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Senha</label>
+                        <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Senha</label>
                         <div className="relative">
-                          <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                          <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                           <input
                             id="register-password-input"
                             type="password"
@@ -600,14 +593,14 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                             value={regPassword}
                             onChange={(e) => setRegPassword(e.target.value)}
                             disabled={loading}
-                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                           />
                         </div>
                       </div>
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-2 uppercase tracking-wide">Tipo de Perfil</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-2 uppercase tracking-wide">Tipo de Perfil</label>
                       <div className="grid grid-cols-3 gap-2">
                         <button
                           type="button"
@@ -758,9 +751,9 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     className="space-y-4"
                   >
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Selecione sua Academia</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Selecione sua Academia</label>
                       <div className="relative">
-                        <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                        <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                         <select
                           value={regGymId}
                           onChange={(e) => {
@@ -772,7 +765,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                               setError(null);
                             }
                           }}
-                          className="w-full bg-[#111112] border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
+                          className="w-full bg-[#111112] border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
                         >
                           <option value="">-- Escolha uma Academia --</option>
                           {gymsList.map((g) => (
@@ -785,28 +778,28 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Registro CREF (Conselho Regional)</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Registro CREF (Conselho Regional)</label>
                       <div className="relative">
-                        <Award className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                        <Award className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                         <input
                           type="text"
                           placeholder="Ex: 012345-G/SP"
                           value={regCref}
                           onChange={(e) => setRegCref(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                         />
                       </div>
-                      <span className="text-[9px] text-gray-500 block mt-1">Insira seu registro profissional ativo para validação do CREF.</span>
+                      <span className="text-[10px] text-gray-500 block mt-1">Insira seu registro profissional ativo para validação do CREF.</span>
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Especialidade Principal</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Especialidade Principal</label>
                       <div className="relative">
-                        <Dumbbell className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                        <Dumbbell className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                         <select
                           value={regSpecialty}
                           onChange={(e) => setRegSpecialty(e.target.value)}
-                          className="w-full bg-[#111112] border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
+                          className="w-full bg-[#111112] border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
                         >
                           <option value="Musculação">Musculação & Hipertrofia</option>
                           <option value="Funcional">Funcional & Core Training</option>
@@ -818,13 +811,13 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Breve Biografia / Apresentação</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Breve Biografia / Apresentação</label>
                       <textarea
                         placeholder="Escreva uma breve descrição de sua metodologia para os alunos da plataforma..."
                         value={regBio}
                         onChange={(e) => setRegBio(e.target.value)}
                         rows={3}
-                        className="w-full bg-white/5 border border-white/10 rounded-xl p-3.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors resize-none"
+                        className="w-full bg-white/5 border border-white/10 rounded-xl p-3.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors resize-none"
                       />
                     </div>
                   </motion.div>
@@ -839,33 +832,33 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                     className="space-y-4"
                   >
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Nome da sua Academia / Studio</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Nome da sua Academia / Studio</label>
                       <div className="relative">
-                        <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                        <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                         <input
                           type="text"
                           placeholder="Ex: FitFlow Academy Unidade Jardins"
                           value={regGymName}
                           onChange={(e) => setRegGymName(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                         />
                       </div>
-                      <span className="text-[9px] text-gray-500 block mt-1">Este nome será exibido para alunos e professores ao se cadastrarem.</span>
+                      <span className="text-[10px] text-gray-500 block mt-1">Este nome será exibido para alunos e professores ao se cadastrarem.</span>
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Localização / Cidade e Estado</label>
+                      <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Localização / Cidade e Estado</label>
                       <div className="relative">
-                        <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                        <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                         <input
                           type="text"
                           placeholder="Ex: São Paulo, SP"
                           value={regGymLocation}
                           onChange={(e) => setRegGymLocation(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                          className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                         />
                       </div>
-                      <span className="text-[9px] text-gray-500 block mt-1">Exemplo: Belo Horizonte, MG. Auxilia alunos a localizarem sua unidade.</span>
+                      <span className="text-[10px] text-gray-500 block mt-1">Exemplo: Belo Horizonte, MG. Auxilia alunos a localizarem sua unidade.</span>
                     </div>
                   </motion.div>
                 )}
@@ -880,41 +873,41 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                   >
                     <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Peso Corporal (kg)</label>
+                        <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Peso Corporal (kg)</label>
                         <div className="relative">
-                          <Scale className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                          <Scale className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                           <input
                             type="number"
                             step="0.1"
                             value={regWeight}
                             onChange={(e) => setRegWeight(e.target.value)}
-                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Altura (m)</label>
+                        <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Altura (m)</label>
                         <div className="relative">
-                          <Ruler className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                          <Ruler className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                           <input
                             type="number"
                             step="0.01"
                             value={regHeight}
                             onChange={(e) => setRegHeight(e.target.value)}
-                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
+                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 transition-colors"
                           />
                         </div>
                       </div>
 
                       <div className="col-span-2">
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Objetivo Primário</label>
+                        <label className="text-xs font-mono text-gray-400 block mb-1.5 uppercase tracking-wide">Objetivo Primário</label>
                         <div className="relative">
-                          <Target className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                          <Target className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-gray-500" />
                           <select
                             value={regTarget}
                             onChange={(e) => setRegTarget(e.target.value)}
-                            className="w-full bg-[#111112] border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
+                            className="w-full bg-[#111112] border border-white/10 rounded-xl pl-10 pr-4 py-3 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
                           >
                             <option value="Hipertrofia">Hipertrofia (Ganho de massa)</option>
                             <option value="Emagrecimento">Emagrecimento (Perda de peso)</option>
@@ -963,13 +956,12 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                 )}
               </AnimatePresence>
 
-              {/* Navigation Actions */}
               <div className="pt-4 flex gap-3">
                 {regStep > 1 && (
                   <button
                     type="button"
                     onClick={() => setRegStep((prev) => (prev - 1) as any)}
-                    className="flex-1 py-3 border border-white/10 hover:border-white/20 text-gray-300 font-bold text-xs tracking-wider uppercase rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
+                    className="flex-1 py-3 border border-white/10 hover:border-white/20 text-gray-300 font-bold text-sm tracking-wider uppercase rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
                   >
                     <ArrowLeft className="w-4 h-4" />
                     Voltar
@@ -980,7 +972,7 @@ export default function AuthPage({ onLoginSuccess, onCancel, qrCodeData: initial
                   id="submit-register"
                   type="submit"
                   disabled={loading}
-                  className="flex-[2] py-3 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white font-bold text-xs tracking-wider uppercase rounded-xl transition-all cursor-pointer shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2"
+                  className="flex-[2] py-3.5 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white font-bold text-sm tracking-wider uppercase rounded-xl transition-all cursor-pointer shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2"
                 >
                   {loading ? (
                     'Enviando...'

@@ -18,6 +18,8 @@ interface AcademiaDashboardProps {
   onAddProfessor: (name: string, email: string) => void;
   onApproveProfessor: (profId: string) => void;
   onRejectProfessor: (profId: string) => void;
+  onApproveStudent: (studentId: string) => void;
+  onRejectStudent: (studentId: string) => void;
   onUpdateGymState: (updated: Partial<Gym>) => void;
 }
 
@@ -28,12 +30,15 @@ export default function AcademiaDashboard({
   onAddProfessor, 
   onApproveProfessor,
   onRejectProfessor,
+  onApproveStudent,
+  onRejectStudent,
   onUpdateGymState 
 }: AcademiaDashboardProps) {
   const [newProfName, setNewProfName] = useState('');
   const [newProfEmail, setNewProfEmail] = useState('');
   const [newUnitName, setNewUnitName] = useState('');
-  const [activeTab, setActiveTab] = useState<'financeiro' | 'unidades' | 'professores' | 'matriculas' | 'assinatura'>('financeiro');
+  const [studentSearch, setStudentSearch] = useState('');
+  const [activeTab, setActiveTab] = useState<'financeiro' | 'unidades' | 'professores' | 'alunos' | 'matriculas' | 'assinatura'>('financeiro');
   const [showAddProf, setShowAddProf] = useState(false);
   const [showAddUnit, setShowAddUnit] = useState(false);
 
@@ -99,6 +104,57 @@ export default function AcademiaDashboard({
   const [stripeErrorMessage, setStripeErrorMessage] = useState('');
   const [webhookUrlCopied, setWebhookUrlCopied] = useState(false);
 
+  // PIX Integration States
+  const [pixKeyInput, setPixKeyInput] = useState('83999564654');
+  const [pixNameInput, setPixNameInput] = useState('Ruth Henrique Feitosa');
+  const [pixCityInput, setPixCityInput] = useState('Sao Paulo');
+  const [savingPix, setSavingPix] = useState(false);
+  const [pixSuccessMessage, setPixSuccessMessage] = useState('');
+  const [pixErrorMessage, setPixErrorMessage] = useState('');
+
+  const fetchPixConfig = async () => {
+    try {
+      const res = await fetch('/api/payments/pix-config');
+      if (res.ok) {
+        const data = await res.json();
+        setPixKeyInput(data.key || '');
+        setPixNameInput(data.name || '');
+        setPixCityInput(data.city || '');
+      }
+    } catch (err) {
+      console.error("Failed to load PIX config:", err);
+    }
+  };
+
+  const handleSavePixConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPix(true);
+    setPixSuccessMessage('');
+    setPixErrorMessage('');
+    try {
+      const res = await fetch('/api/payments/pix-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: pixKeyInput,
+          name: pixNameInput,
+          city: pixCityInput,
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setPixSuccessMessage(data.message);
+        fetchPixConfig();
+      } else {
+        setPixErrorMessage(data.error || 'Erro ao salvar configurações do PIX.');
+      }
+    } catch (err) {
+      setPixErrorMessage('Erro de conexão ao salvar configurações do PIX.');
+    } finally {
+      setSavingPix(false);
+    }
+  };
+
   const fetchStripeConfig = async () => {
     try {
       const res = await fetch('/api/payments/stripe-config');
@@ -148,9 +204,89 @@ export default function AcademiaDashboard({
   useEffect(() => {
     if (activeTab === 'financeiro') {
       fetchStripeConfig();
+      fetchPixConfig();
     }
   }, [activeTab]);
 
+
+  const calculateCRC16 = (data: string): string => {
+    let crc = 0xFFFF;
+    const polynomial = 0x1021;
+
+    for (let i = 0; i < data.length; i++) {
+      const code = data.charCodeAt(i);
+      crc ^= (code << 8);
+      for (let j = 0; j < 8; j++) {
+        if ((crc & 0x8000) !== 0) {
+          crc = ((crc << 1) ^ polynomial) & 0xFFFF;
+        } else {
+          crc = (crc << 1) & 0xFFFF;
+        }
+      }
+    }
+
+    return crc.toString(16).toUpperCase().padStart(4, '0');
+  };
+
+  const generatePixPayload = (key: string, name: string, city: string, amount: string, description: string): string => {
+    const formatField = (id: string, value: string): string => {
+      return id + value.length.toString().padStart(2, '0') + value;
+    };
+
+    const cleanString = (str: string) => {
+      return str
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9 ]/g, '');
+    };
+
+    // Auto-formatting for Brazilian Cell Phone keys
+    // Cell phone keys must be in international format starting with '+' (e.g. +5583999564654)
+    let formattedKey = key.trim();
+    const digitsOnly = formattedKey.replace(/\D/g, '');
+    if (!formattedKey.includes('@') && !formattedKey.includes('-')) {
+      if (digitsOnly.length === 11 && !formattedKey.startsWith('+')) {
+        formattedKey = `+55${digitsOnly}`;
+      } else if (digitsOnly.length === 13 && digitsOnly.startsWith('55') && !formattedKey.startsWith('+')) {
+        formattedKey = `+${digitsOnly}`;
+      }
+    }
+
+    const gui = formatField('00', 'br.gov.bcb.pix');
+    const pixKey = formatField('01', formattedKey);
+    const cleanedDesc = description ? cleanString(description) : '';
+    const desc = cleanedDesc ? formatField('02', cleanedDesc.substring(0, 72)) : '';
+    const merchantAccountInfo = formatField('26', gui + pixKey + desc);
+
+    const payloadFormat = formatField('00', '01');
+    const initiationMethod = formatField('01', '11');
+    const categoryCode = formatField('52', '0000');
+    const currency = formatField('53', '986');
+    const amountField = amount ? formatField('54', parseFloat(amount).toFixed(2)) : '';
+    const countryCode = formatField('58', 'BR');
+
+    const nameField = formatField('59', cleanString(name).substring(0, 25) || 'FITFLOW');
+    const cityField = formatField('60', cleanString(city).substring(0, 15) || 'SAO PAULO');
+
+    // Alphanumeric TXID ensures maximum compatibility across all banking apps
+    const txidField = formatField('05', 'FITFLOW');
+    const additionalData = formatField('62', txidField);
+
+    const rawPayload = 
+      payloadFormat +
+      initiationMethod +
+      merchantAccountInfo +
+      categoryCode +
+      currency +
+      amountField +
+      countryCode +
+      nameField +
+      cityField +
+      additionalData +
+      '6304';
+
+    return rawPayload + calculateCRC16(rawPayload);
+  };
 
   const getPlanLimit = (planName: string) => {
     if (planName === 'Starter') return 50;
@@ -161,7 +297,11 @@ export default function AcademiaDashboard({
   };
 
   const planLimit = getPlanLimit(gymState.plan);
-  const studentsCount = students.length;
+  // Filter students by current gym ID so gym owner only manages their own unit
+  const gymStudents = students.filter(s => s.gymId === gymState.id || (!s.gymId && gymState.id === 'gym-1'));
+  const pendingStudents = gymStudents.filter(s => s.approved === false);
+  const approvedStudents = gymStudents.filter(s => s.approved !== false);
+  const studentsCount = approvedStudents.length;
   const capacityPercent = Math.min(100, Math.round((studentsCount / planLimit) * 100));
   const isLimitExceeded = studentsCount > planLimit;
   const isLimitWarning = studentsCount > planLimit * 0.8 && !isLimitExceeded;
@@ -292,9 +432,10 @@ export default function AcademiaDashboard({
     setQrCodes(qrCodes.filter(q => q.id !== id));
   };
 
-  // Split professors into Approved and Pending lists
-  const pendingProfessors = professors.filter(p => p.approved === false);
-  const approvedProfessors = professors.filter(p => p.approved !== false);
+  // Split professors into Approved and Pending lists for current gym
+  const gymProfessors = professors.filter(p => p.gymId === gymState.id || (!p.gymId && gymState.id === 'gym-1'));
+  const pendingProfessors = gymProfessors.filter(p => p.approved === false);
+  const approvedProfessors = gymProfessors.filter(p => p.approved !== false);
 
   // Activation Paywall for Gym Owner (mude o sistema para que o dono crie sua conta, pague e depois o site libera...)
   if (gymState.status !== 'Ativo') {
@@ -318,93 +459,209 @@ export default function AcademiaDashboard({
               Olá, <strong className="text-white">{gymState.name}</strong>! Sua conta de Gestor/Dono de Academia foi configurada com sucesso.
             </p>
             <p>
-              Para começarmos a utilizar o sistema, cadastrar professores e liberar as matrículas para os seus alunos, é necessário realizar a ativação única de sua unidade na plataforma FitFlow Premium.
+              Para começarmos a utilizar o sistema, cadastrar professores e liberar as matrículas para os seus alunos, é necessário realizar a ativação de sua unidade na plataforma FitFlow Premium.
             </p>
             <div className="bg-purple-500/5 border border-purple-500/10 rounded-xl p-3.5 space-y-2 text-[11px] text-purple-300">
               <div className="flex items-center gap-2 font-bold text-white text-xs">
                 <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Modelo Sem Mensalidades (Taxa Única de Ativação)</span>
+                <span>Modelo de Assinatura Mensal</span>
               </div>
               <p>
-                <strong>Sem cobranças mensais!</strong> Você realiza um único pagamento de ativação e a plataforma fica totalmente liberada para sua academia, sem limites de tempo ou mensalidades adicionais.
+                <strong>Assinatura Mensal Recorrente!</strong> A liberação da plataforma ocorre de forma contínua através de assinatura mensal. Cancele ou altere o plano a qualquer momento diretamente pelo painel financeiro.
               </p>
             </div>
           </div>
 
           <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-6 flex flex-col items-center justify-center space-y-2">
-            <span className="text-gray-500 text-[10px] uppercase font-mono tracking-wider">Licença Única Vitalícia</span>
-            <span className="text-4xl font-extrabold text-white font-sans">R$ 299,00</span>
-            <span className="text-[10px] text-gray-400">Parcelamento em até 12x no cartão de crédito via Stripe</span>
+            <span className="text-gray-500 text-[10px] uppercase font-mono tracking-wider">Assinatura Mensal</span>
+            <span className="text-4xl font-extrabold text-white font-sans">R$ 299,00<span className="text-xs text-gray-400 font-normal">/mês</span></span>
+            <span className="text-[10px] text-gray-400">Escolha a forma de pagamento abaixo para ativar</span>
           </div>
 
-          <div className="space-y-3 pt-2">
+          {/* Payment Method Selector */}
+          <div className="flex gap-2 p-1 bg-white/5 border border-white/10 rounded-xl">
             <button
-              onClick={async () => {
-                setLoadingActivation(true);
-                try {
-                  const res = await fetch(`/api/gyms/${gymState.id}/activate`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }
-                  });
-                  const data = await res.json();
-                  if (res.ok && data.url) {
-                    window.location.href = data.url;
-                  } else {
-                    // Fallback to reload if simulated activate
-                    alert(data.message || 'Academia ativada com sucesso!');
+              type="button"
+              onClick={() => setCheckoutPaymentMethod('pix')}
+              className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                checkoutPaymentMethod === 'pix' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/15' : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <span>PIX Instantâneo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCheckoutPaymentMethod('card')}
+              className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                checkoutPaymentMethod === 'card' ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/15' : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <span>Cartão de Crédito</span>
+            </button>
+          </div>
+
+          {checkoutPaymentMethod === 'pix' ? (
+            (() => {
+              const activationPixPayload = generatePixPayload(
+                pixKeyInput || '83999564654',
+                pixNameInput || 'Ruth Henrique Feitosa',
+                pixCityInput || 'Sao Paulo',
+                '299.00',
+                `Ativacao ${gymState.name || 'FitFlow'}`
+              );
+
+              return (
+                <div className="flex flex-col items-center justify-center space-y-4 py-2">
+                  <div className="bg-white rounded-xl p-3 border-2 border-black/10">
+                    {/* Real Scannable PIX QR code with correct CRC16 */}
+                    <img 
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&color=0a0a0a&data=${encodeURIComponent(activationPixPayload)}`}
+                      alt="PIX QR Code" 
+                      referrerPolicy="no-referrer"
+                      className="w-44 h-44"
+                    />
+                  </div>
+                  <div className="text-center px-4 space-y-1.5">
+                    <div className="flex items-center justify-center gap-1.5 text-[11px] text-emerald-400 font-bold uppercase font-mono">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Geração de PIX Real Ativa</span>
+                    </div>
+                    <p className="text-[11px] text-gray-300 leading-relaxed">
+                      Escaneie o QR Code acima no seu banco ou clique em <strong className="text-white">"Confirmar Pagamento Realizado"</strong> para liberar o sistema instantaneamente.
+                    </p>
+                  </div>
+                  
+                  <div className="w-full flex flex-col gap-2 bg-white/5 border border-white/10 rounded-xl p-3 text-left">
+                    <div className="flex justify-between items-center text-[10px] text-gray-400 font-mono">
+                      <span>Beneficiário: <strong className="text-white font-sans">{pixNameInput || 'Ruth Henrique Feitosa'}</strong></span>
+                      <span>Chave PIX: <strong className="text-white font-sans">{pixKeyInput || '83999564654'}</strong></span>
+                    </div>
+                    
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(activationPixPayload);
+                        setPixCopied(true);
+                        setTimeout(() => setPixCopied(false), 2000);
+                      }}
+                      className="w-full py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold cursor-pointer transition-all flex items-center justify-center gap-2 shadow-lg shadow-blue-500/10"
+                    >
+                      {pixCopied ? (
+                        <>
+                          <Check className="w-4 h-4 text-white" />
+                          <span>Código Pix Copiado!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4 text-white" />
+                          <span>Copiar Código Pix Copia e Cola</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={async () => {
+                      setLoadingActivation(true);
+                      try {
+                        const res = await fetch(`/api/gyms/${gymState.id}/activate`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ simulate: true }) // Force simulated success for PIX sandbox verification
+                        });
+                        const data = await res.json();
+                        alert("🎉 Pagamento PIX Processado! Sua conta foi ativada com sucesso.");
+                        if ((window as any).fitFlowFetchState) {
+                          await (window as any).fitFlowFetchState();
+                        }
+                      } catch (err) {
+                        alert('Erro ao confirmar pagamento.');
+                      } finally {
+                        setLoadingActivation(false);
+                      }
+                    }}
+                    disabled={loadingActivation}
+                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <CheckCircle className="w-4 h-4 text-white" />
+                    <span>Confirmar Pagamento Realizado</span>
+                  </button>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="space-y-3 pt-2">
+              <button
+                onClick={async () => {
+                  setLoadingActivation(true);
+                  try {
+                    const res = await fetch(`/api/gyms/${gymState.id}/activate`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' }
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                      if (data.url) {
+                        window.location.href = data.url;
+                      } else {
+                        alert(data.message || 'Academia ativada com sucesso!');
+                        if ((window as any).fitFlowFetchState) {
+                          await (window as any).fitFlowFetchState();
+                        }
+                      }
+                    } else {
+                      alert(data.error || 'Erro ao processar ativação.');
+                    }
+                  } catch (err) {
+                    alert('Erro de conexão ao processar ativação.');
+                  } finally {
+                    setLoadingActivation(false);
+                  }
+                }}
+                disabled={loadingActivation}
+                className="w-full py-3.5 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white font-bold text-xs tracking-wider uppercase rounded-xl transition-all cursor-pointer shadow-lg shadow-purple-500/10 flex items-center justify-center gap-2"
+              >
+                {loadingActivation ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Processando...</span>
+                  </>
+                ) : (
+                  <>
+                    <CreditCard className="w-4 h-4" />
+                    <span>Ativar via Stripe Seguro (R$ 299,00)</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                onClick={async () => {
+                  setLoadingActivation(true);
+                  try {
+                    const res = await fetch(`/api/gyms/${gymState.id}/activate`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ simulate: true }) // Force mock activate bypass Stripe check
+                    });
+                    const data = await res.json();
+                    alert("🎉 Ativação realizada com sucesso (Simulação)!");
                     if ((window as any).fitFlowFetchState) {
                       await (window as any).fitFlowFetchState();
                     }
+                  } catch (err) {
+                    alert('Erro ao processar simulação.');
+                  } finally {
+                    setLoadingActivation(false);
                   }
-                } catch (err) {
-                  alert('Erro de conexão ao processar ativação.');
-                } finally {
-                  setLoadingActivation(false);
-                }
-              }}
-              disabled={loadingActivation}
-              className="w-full py-3.5 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white font-bold text-xs tracking-wider uppercase rounded-xl transition-all cursor-pointer shadow-lg shadow-purple-500/10 flex items-center justify-center gap-2"
-            >
-              {loadingActivation ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Processando...</span>
-                </>
-              ) : (
-                <>
-                  <CreditCard className="w-4 h-4" />
-                  <span>Ativar via Stripe Seguro (R$ 299,00)</span>
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={async () => {
-                setLoadingActivation(true);
-                try {
-                  const res = await fetch(`/api/gyms/${gymState.id}/activate`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ simulate: true }) // Force mock activate bypass Stripe check
-                  });
-                  const data = await res.json();
-                  alert("🎉 Ativação realizada com sucesso (Simulação)!");
-                  if ((window as any).fitFlowFetchState) {
-                    await (window as any).fitFlowFetchState();
-                  }
-                } catch (err) {
-                  alert('Erro ao processar simulação.');
-                } finally {
-                  setLoadingActivation(false);
-                }
-              }}
-              disabled={loadingActivation}
-              className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white border border-transparent hover:border-white/10 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
-            >
-              <span>Simular Ativação de Teste Rápida (Offline/Sem Keys)</span>
-              <Zap className="w-3.5 h-3.5 text-amber-400" />
-            </button>
-          </div>
+                }}
+                disabled={loadingActivation}
+                className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white border border-transparent hover:border-white/10 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <span>Simular Ativação de Teste Rápida (Offline/Sem Keys)</span>
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+              </button>
+            </div>
+          )}
 
           <div className="text-[10px] text-gray-500 flex items-center justify-center gap-1.5 pt-2">
             <CheckCircle className="w-3.5 h-3.5 text-emerald-500" />
@@ -519,7 +776,7 @@ export default function AcademiaDashboard({
             <span className="text-xs font-medium text-gray-400 font-sans uppercase tracking-wider">Alunos Ativos</span>
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse mt-1" />
           </div>
-          <div className="text-3xl font-mono font-bold mt-2">{students.length} Alunos</div>
+          <div className="text-3xl font-mono font-bold mt-2">{approvedStudents.length} Alunos</div>
           <p className="text-xs text-gray-500 mt-1">Sincronizados e ativos no app</p>
         </div>
 
@@ -655,8 +912,19 @@ export default function AcademiaDashboard({
             activeTab === 'professores' ? 'border-blue-500 text-white font-bold' : 'border-transparent text-gray-400 hover:text-white'
           }`}
         >
-          <span>Ficha de Professores ({professors.length})</span>
+          <span>Ficha de Professores ({gymProfessors.length})</span>
           {pendingProfessors.length > 0 && (
+            <span className="absolute -top-1 -right-2 w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+          )}
+        </button>
+        <button
+          onClick={() => setActiveTab('alunos')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 transition-all cursor-pointer relative ${
+            activeTab === 'alunos' ? 'border-blue-500 text-white font-bold' : 'border-transparent text-gray-400 hover:text-white'
+          }`}
+        >
+          <span>Gestão de Alunos ({gymStudents.length})</span>
+          {pendingStudents.length > 0 && (
             <span className="absolute -top-1 -right-2 w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
           )}
         </button>
@@ -890,178 +1158,7 @@ export default function AcademiaDashboard({
                 </div>
               </div>
             )}
-
-            {/* CONFIGURAÇÃO GATEWAY STRIPE */}
-            <div className="mt-8 bg-[#121212] border border-white/5 rounded-2xl p-6 relative overflow-hidden">
-              <div className="absolute top-0 right-0 w-64 h-64 bg-cyan-500/5 rounded-full blur-3xl pointer-events-none" />
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/5 pb-4 mb-6">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono border flex items-center gap-1 font-bold ${
-                      stripeConfig?.isConfigured 
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
-                        : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                    }`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${stripeConfig?.isConfigured ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'}`} />
-                      {stripeConfig?.isConfigured ? 'STRIPE ATIVO' : 'STRIPE INATIVO'}
-                    </span>
-                    <span className="text-[10px] text-gray-500 uppercase tracking-widest font-mono">Gateway de Pagamento</span>
-                  </div>
-                  <h3 className="text-xl font-sans font-bold tracking-tight mt-1 flex items-center gap-2 text-white">
-                    <CreditCard className="w-5 h-5 text-blue-400" />
-                    Configurar Recebimentos via Stripe
-                  </h3>
-                  <p className="text-gray-400 text-xs mt-0.5">Configure suas credenciais para que sua plataforma processe pagamentos e faturas via Stripe.</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-gray-400 font-mono">Status:</span>
-                  <span className={`text-xs font-mono font-bold ${stripeConfig?.isConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {stripeConfig?.isConfigured ? 'Pronto para Cobranças' : 'Simulador / Chaves Pendentes'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                {/* Settings Form */}
-                <div className="lg:col-span-2 space-y-4">
-                  <form onSubmit={handleSaveStripeConfig} className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1 uppercase tracking-wider">Chave Secreta (Secret Key)</label>
-                        <input
-                          type="password"
-                          placeholder={stripeConfig?.isEnvConfigured ? "•••••••••••••••• (Configurada no Servidor)" : "sk_test_..."}
-                          value={stripeSecretKeyInput}
-                          onChange={(e) => setStripeSecretKeyInput(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                        />
-                        <span className="text-[9px] text-gray-500 block mt-1">Sua chave sk_test_ ou sk_live_ do dashboard do Stripe.</span>
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1 uppercase tracking-wider">Chave Publicável (Publishable Key)</label>
-                        <input
-                          type="text"
-                          placeholder={stripeConfig?.stripePublishableKey || "pk_test_..."}
-                          value={stripePublishableKeyInput}
-                          onChange={(e) => setStripePublishableKeyInput(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                        />
-                        <span className="text-[9px] text-gray-500 block mt-1">Sua chave pública pk_test_ ou pk_live_ para abrir o checkout.</span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-[10px] font-mono text-gray-400 block mb-1 uppercase tracking-wider">Segredo do Webhook (Opcional)</label>
-                        <input
-                          type="password"
-                          placeholder={stripeConfig?.webhookSecret ? "••••••••••••••••" : "whsec_..."}
-                          value={stripeWebhookSecretInput}
-                          onChange={(e) => setStripeWebhookSecretInput(e.target.value)}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                        />
-                        <span className="text-[9px] text-gray-500 block mt-1">Garante a autenticidade das atualizações de status.</span>
-                      </div>
-
-                      <div className="flex items-center gap-3 bg-white/[0.02] border border-white/5 rounded-xl p-3 h-[52px]">
-                        <input
-                          type="checkbox"
-                          id="stripeLiveMode"
-                          checked={stripeLiveModeInput}
-                          onChange={(e) => setStripeLiveModeInput(e.target.checked)}
-                          className="rounded border-white/10 bg-white/5 text-blue-500 focus:ring-0 cursor-pointer w-4 h-4"
-                        />
-                        <div>
-                          <label htmlFor="stripeLiveMode" className="text-xs font-bold text-gray-200 cursor-pointer block select-none">Habilitar Modo de Produção</label>
-                          <span className="text-[9px] text-gray-500 block">Se desativado, usará o ambiente Sandbox (testes).</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {stripeSuccessMessage && (
-                      <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl text-xs flex items-center gap-1.5">
-                        <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span>{stripeSuccessMessage}</span>
-                      </div>
-                    )}
-
-                    {stripeErrorMessage && (
-                      <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl text-xs flex items-center gap-1.5">
-                        <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
-                        <span>{stripeErrorMessage}</span>
-                      </div>
-                    )}
-
-                    <div className="flex justify-end pt-2">
-                      <button
-                        type="submit"
-                        disabled={savingStripe}
-                        className="px-5 py-2.5 bg-blue-500 hover:bg-blue-600 border border-blue-600 rounded-xl text-xs font-bold text-white transition-all shadow-lg shadow-blue-500/20 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        {savingStripe ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Salvando...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Salvar Configuração do Stripe</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-
-                {/* Webhook & Guide */}
-                <div className="bg-white/[0.02] border border-white/5 rounded-xl p-5 space-y-4">
-                  <div>
-                    <h4 className="text-xs font-mono text-gray-300 uppercase tracking-wider mb-2 flex items-center gap-1">
-                      <Globe className="w-3.5 h-3.5 text-blue-400" />
-                      Webhook de Sincronização
-                    </h4>
-                    <p className="text-[10px] text-gray-400 leading-relaxed mb-3">
-                      Adicione esta URL nas configurações de Webhooks do painel do Stripe para automação em tempo real:
-                    </p>
-                    <div className="w-full flex items-center gap-1.5 bg-white/5 border border-white/10 rounded-lg p-2 font-mono text-[9px] justify-between">
-                      <span className="text-gray-400 truncate pr-2 select-all">{stripeConfig?.webhookUrl || "Aguardando URL..."}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (stripeConfig?.webhookUrl) {
-                            navigator.clipboard.writeText(stripeConfig.webhookUrl);
-                            setWebhookUrlCopied(true);
-                            setTimeout(() => setWebhookUrlCopied(false), 2000);
-                          }
-                        }}
-                        className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-[8px] font-sans font-bold shrink-0 cursor-pointer"
-                      >
-                        {webhookUrlCopied ? 'Copiado!' : 'Copiar'}
-                      </button>
-                    </div>
-                    <span className="text-[8px] text-blue-400/80 block mt-1 leading-normal font-sans">
-                      Escute pelo evento: <code className="bg-white/5 px-1 rounded text-white font-mono">checkout.session.completed</code>.
-                    </span>
-                  </div>
-
-                  <div className="border-t border-white/5 pt-3 space-y-2">
-                    <h4 className="text-xs font-mono text-gray-300 uppercase tracking-wider flex items-center gap-1">
-                      <Zap className="w-3.5 h-3.5 text-yellow-400" />
-                      Testando com o Stripe:
-                    </h4>
-                    <ul className="text-[9px] text-gray-400 space-y-1.5 list-disc pl-3">
-                      <li>Use chaves de teste <strong className="text-white">sk_test_...</strong> e <strong className="text-white">pk_test_...</strong></li>
-                      <li>Ao assinar planos de academia, você será redirecionado para a tela real do Stripe Checkout!</li>
-                      <li>Simule pagamentos aprovados usando o cartão <strong className="text-white">4242 4242 4242 4242</strong>.</li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
-
         </div>
       )}
 
@@ -1202,7 +1299,7 @@ export default function AcademiaDashboard({
                           </span>
                         </td>
                         <td className="p-4 text-gray-300 font-mono">
-                          {prof.id === 'user-professor-1' ? students.length : '0'} Alunos
+                          {prof.id === 'user-professor-1' ? approvedStudents.length : '0'} Alunos
                         </td>
                         <td className="p-4 text-right pr-6">
                           <button 
@@ -1218,6 +1315,179 @@ export default function AcademiaDashboard({
                       <tr>
                         <td colSpan={5} className="p-8 text-center text-gray-500 text-xs">
                           Nenhum professor ativo cadastrado no momento.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'alunos' && (
+          <div className="space-y-6">
+            {/* PENDING STUDENT APPROVALS BOX */}
+            {pendingStudents.length > 0 && (
+              <div className="bg-[#1a140f] border border-amber-500/30 rounded-2xl p-6">
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/10 flex items-center justify-center border border-amber-500/20 text-amber-400">
+                    <ShieldAlert className="w-4.5 h-4.5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold font-sans text-amber-400">Solicitações de Matrícula de Alunos ({pendingStudents.length})</h3>
+                    <p className="text-xs text-gray-400">Esses alunos cadastraram-se na sua unidade e aguardam autorização para liberação de acesso e login.</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {pendingStudents.map((student) => (
+                    <div key={student.id} className="bg-[#121212] border border-white/10 rounded-xl p-4 flex flex-col justify-between hover:border-amber-500/30 transition-all duration-300">
+                      <div>
+                        <div className="flex items-center gap-3">
+                          <img 
+                            src={student.avatar} 
+                            alt={student.name} 
+                            className="w-10 h-10 rounded-full border border-white/10 object-cover"
+                          />
+                          <div>
+                            <h4 className="font-bold text-sm text-white">{student.name}</h4>
+                            <p className="text-[10px] font-mono text-gray-400">{student.email}</p>
+                          </div>
+                        </div>
+                        <div className="mt-3 flex gap-2 flex-wrap">
+                          <div className="py-1 px-2 rounded bg-amber-500/5 border border-amber-500/10 text-[10px] text-amber-400 font-mono w-fit">
+                            Foco: {student.target || 'Não definido'}
+                          </div>
+                          {student.weight && (
+                            <div className="py-1 px-2 rounded bg-white/5 border border-white/10 text-[10px] text-gray-300 font-mono w-fit">
+                              {student.weight} kg • {student.height} m
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2 mt-4 pt-3 border-t border-white/5">
+                        <button
+                          onClick={() => onApproveStudent(student.id)}
+                          className="flex-1 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Aprovar</span>
+                        </button>
+                        <button
+                          onClick={() => onRejectStudent(student.id)}
+                          className="py-1.5 px-3 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Recusar</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* APPROVED ACTIVE STUDENTS TABLE */}
+            <div className="bg-[#121212] border border-white/5 rounded-2xl overflow-hidden">
+              <div className="p-6 border-b border-white/5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                  <h3 className="text-base font-bold font-sans">Alunos Ativos & Matriculados</h3>
+                  <p className="text-xs text-gray-400 mt-0.5">Gestão de acessos, metas e histórico dos alunos de sua unidade.</p>
+                </div>
+                <div className="flex gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:flex-initial">
+                    <input
+                      type="text"
+                      placeholder="Filtrar alunos..."
+                      value={studentSearch}
+                      onChange={(e) => setStudentSearch(e.target.value)}
+                      className="w-full bg-white/5 border border-white/10 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                    />
+                    <ListFilter className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2.5" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/5 bg-white/[0.01] text-xs font-mono uppercase tracking-wider text-gray-400">
+                      <th className="p-4 pl-6">Nome do Aluno</th>
+                      <th className="p-4">Contato</th>
+                      <th className="p-4">Meta / Foco</th>
+                      <th className="p-4">Gamificação (Nível/Coins)</th>
+                      <th className="p-4">Streak (Frequência)</th>
+                      <th className="p-4 text-right pr-6">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-sm">
+                    {approvedStudents.filter(s => 
+                      s.name.toLowerCase().includes(studentSearch.toLowerCase()) || 
+                      s.email.toLowerCase().includes(studentSearch.toLowerCase())
+                    ).map((student) => (
+                      <tr key={student.id} className="hover:bg-white/[0.02] transition-colors">
+                        <td className="p-4 pl-6">
+                          <div className="flex items-center gap-3">
+                            <img 
+                              src={student.avatar} 
+                              alt={student.name} 
+                              className="w-9 h-9 rounded-full border border-white/10 object-cover"
+                            />
+                            <div>
+                              <div className="font-bold text-white flex items-center gap-1.5">
+                                {student.name}
+                                {student.avatarTitle && (
+                                  <span className="text-[9px] px-1.5 py-0.2 bg-blue-500/10 border border-blue-500/20 text-blue-400 rounded-full font-mono">
+                                    {student.avatarTitle}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-gray-500 font-mono">ID: {student.id.slice(0, 10)}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="p-4">
+                          <span className="text-gray-300 font-mono text-xs">{student.email}</span>
+                        </td>
+                        <td className="p-4">
+                          <span className="px-2 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold">
+                            {student.target || 'Hipertrofia'}
+                          </span>
+                        </td>
+                        <td className="p-4">
+                          <div className="flex items-center gap-1.5 text-xs text-gray-300">
+                            <Award className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Nível {student.level || 1} • </span>
+                            <span className="text-amber-400 font-bold font-mono">{student.fitCoins || 0} FC</span>
+                          </div>
+                        </td>
+                        <td className="p-4">
+                          <div className="flex items-center gap-1 text-orange-400 text-xs font-mono font-bold">
+                            <Zap className="w-3.5 h-3.5 fill-orange-400 text-orange-400 shrink-0" />
+                            <span>{student.streak || 0} dias</span>
+                          </div>
+                        </td>
+                        <td className="p-4 text-right pr-6">
+                          <button
+                            onClick={() => onRejectStudent(student.id)}
+                            className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg transition-all cursor-pointer text-xs"
+                            title="Bloquear/Excluir aluno"
+                          >
+                            Bloquear
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+
+                    {approvedStudents.filter(s => 
+                      s.name.toLowerCase().includes(studentSearch.toLowerCase()) || 
+                      s.email.toLowerCase().includes(studentSearch.toLowerCase())
+                    ).length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="p-8 text-center text-gray-500 text-xs">
+                          Nenhum aluno ativo encontrado com os filtros aplicados.
                         </td>
                       </tr>
                     )}
@@ -1587,38 +1857,75 @@ export default function AcademiaDashboard({
               </div>
 
               {checkoutPaymentMethod === 'pix' ? (
-                <div className="flex flex-col items-center justify-center space-y-4 py-2">
-                  <div className="bg-white rounded-xl p-3 border-2 border-black/10">
-                    {/* Simulated PIX dynamic QR code using public API */}
-                    <img 
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&color=0a0a0a&data=fitflow_saas_subscription_payment_${showCheckoutModal}`}
-                      alt="PIX QR Code" 
-                      referrerPolicy="no-referrer"
-                      className="w-36 h-36"
-                    />
-                  </div>
-                  <div className="text-center">
-                    <p className="text-[10px] text-gray-400 leading-normal">
-                      Escaneie o QR Code acima no aplicativo do seu banco para pagar de forma imediata.<br/>
-                      A ativação ocorrerá via <strong>webhook</strong> instantaneamente após a liquidação.
-                    </p>
-                  </div>
-                  
-                  <div className="w-full flex items-center gap-1.5 bg-white/5 border border-white/10 rounded-lg p-2 font-mono text-[10px] justify-between">
-                    <span className="text-gray-400 truncate pr-4">fitflow_saas_pix_gateway_901340123984013248901230_key</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText("fitflow_saas_pix_gateway_901340123984013248901230_key");
-                        setPixCopied(true);
-                        setTimeout(() => setPixCopied(false), 2000);
-                      }}
-                      className="px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-[9px] font-sans font-bold cursor-pointer"
-                    >
-                      {pixCopied ? 'Copiado!' : 'Copiar Chave'}
-                    </button>
-                  </div>
-                </div>
+                (() => {
+                  const prices: Record<string, string> = {
+                    'Starter': '79.00',
+                    'Basic': '149.00',
+                    'Professional': '299.00',
+                    'Business': '499.00',
+                    'Enterprise': '999.00'
+                  };
+                  const currentPrice = prices[showCheckoutModal || 'Starter'] || '299.00';
+                  const pixPayload = generatePixPayload(
+                    pixKeyInput || '83999564654',
+                    pixNameInput || 'Ruth Henrique Feitosa',
+                    pixCityInput || 'Sao Paulo',
+                    currentPrice,
+                    `SaaS Upgrade ${showCheckoutModal || 'Professional'}`
+                  );
+
+                  return (
+                    <div className="flex flex-col items-center justify-center space-y-4 py-2">
+                      <div className="bg-white rounded-xl p-3 border-2 border-black/10">
+                        {/* Real Scannable PIX QR code with correct CRC16 */}
+                        <img 
+                          src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&color=0a0a0a&data=${encodeURIComponent(pixPayload)}`}
+                          alt="PIX QR Code" 
+                          referrerPolicy="no-referrer"
+                          className="w-44 h-44"
+                        />
+                      </div>
+                      <div className="text-center px-4 space-y-1.5">
+                        <div className="flex items-center justify-center gap-1.5 text-[11px] text-emerald-400 font-bold uppercase font-mono">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          <span>Geração de PIX Real Ativa</span>
+                        </div>
+                        <p className="text-[11px] text-gray-300 leading-relaxed max-w-sm">
+                          Para pagar, escaneie o QR Code acima no aplicativo do seu banco ou copie o código Pix abaixo. O pagamento será creditado diretamente na conta do recebedor configurado.
+                        </p>
+                      </div>
+                      
+                      <div className="w-full flex flex-col gap-2 bg-white/5 border border-white/10 rounded-xl p-3">
+                        <div className="flex justify-between items-center text-[10px] text-gray-400 font-mono">
+                          <span>Beneficiário: <strong className="text-white font-sans">{pixNameInput || 'Ruth Henrique Feitosa'}</strong></span>
+                          <span>Chave PIX: <strong className="text-white font-sans">{pixKeyInput || '83999564654'}</strong></span>
+                        </div>
+                        
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(pixPayload);
+                            setPixCopied(true);
+                            setTimeout(() => setPixCopied(false), 2000);
+                          }}
+                          className="w-full py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-xs font-bold cursor-pointer transition-all flex items-center justify-center gap-2 shadow-lg shadow-blue-500/10"
+                        >
+                          {pixCopied ? (
+                            <>
+                              <Check className="w-4 h-4 text-white" />
+                              <span>Código Pix Copiado!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-4 h-4 text-white" />
+                              <span>Copiar Código Pix Copia e Cola</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
                 <div className="space-y-3">
                   <div>

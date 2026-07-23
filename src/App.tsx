@@ -20,6 +20,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [qrCodeData, setQrCodeData] = useState<{ gymId?: string; unit?: string; target?: string; bonus?: string } | null>(null);
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>('dark');
+  const [showRoleSwitcher, setShowRoleSwitcher] = useState(false);
 
   // Core synchronized full-stack state
   const [gyms, setGyms] = useState<Gym[]>([]);
@@ -64,6 +65,7 @@ export default function App() {
       };
       setQrCodeData(qd);
       setShowAuth(true);
+      setCurrentRole('VISITANTE');
     }
 
     if (params.get('ref') === 'stripe_success') {
@@ -263,6 +265,34 @@ export default function App() {
     }
   };
 
+  const handleApproveStudent = async (studentId: string) => {
+    try {
+      const res = await fetch(`/api/users/${studentId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved: true })
+      });
+      if (res.ok) {
+        await fetchState();
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleRejectStudent = async (studentId: string) => {
+    try {
+      const res = await fetch(`/api/users/${studentId}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        await fetchState();
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   const handleUpdateGymState = async (updated: Partial<Gym>) => {
     try {
       const res = await fetch(`/api/gyms/${activeGym.id}`, {
@@ -287,7 +317,8 @@ export default function App() {
         email,
         avatar: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=150",
         role: "ALUNO" as const,
-        gymId: "gym-1",
+        gymId: activeGym.id,
+        approved: true,
         weight: 70,
         height: 1.70,
         imc: 24.2,
@@ -445,12 +476,14 @@ export default function App() {
       }`}
     >
       {/* Floating Role Switcher bar */}
-      <RoleSwitcher 
-        currentRole={currentRole} 
-        onRoleChange={handleRoleChange} 
-        themeMode={themeMode}
-        onThemeToggle={() => setThemeMode(prev => prev === 'light' ? 'dark' : 'light')}
-      />
+      {showRoleSwitcher && (
+        <RoleSwitcher 
+          currentRole={currentRole} 
+          onRoleChange={handleRoleChange} 
+          themeMode={themeMode}
+          onThemeToggle={() => setThemeMode(prev => prev === 'light' ? 'dark' : 'light')}
+        />
+      )}
 
       {/* Main rendering switcher */}
       {currentRole === 'ADMIN_GERAL' ? (
@@ -468,6 +501,8 @@ export default function App() {
           onAddProfessor={handleAddProfessor}
           onApproveProfessor={handleApproveProfessor}
           onRejectProfessor={handleRejectProfessor}
+          onApproveStudent={handleApproveStudent}
+          onRejectStudent={handleRejectStudent}
           onUpdateGymState={handleUpdateGymState}
         />
       ) : (
@@ -477,7 +512,10 @@ export default function App() {
           setThemeMode={setThemeMode}
         >
           {currentRole === 'VISITANTE' && (
-            <LandingPage onEnterApp={() => setShowAuth(true)} />
+            <LandingPage 
+              onEnterApp={() => setShowAuth(true)} 
+              onToggleDevSwitcher={() => setShowRoleSwitcher(prev => !prev)}
+            />
           )}
 
           {currentRole === 'PROFESSOR' && (
@@ -532,23 +570,24 @@ export default function App() {
             />
           )}
 
-          {/* Auth page overlay inside the smartphone screen */}
-          {showAuth && (
-            <AuthPage 
-              qrCodeData={qrCodeData}
-              onLoginSuccess={(user) => {
-                setCurrentUser(user);
-                setCurrentRole(user.role);
-                setShowAuth(false);
-                setQrCodeData(null);
-              }}
-              onCancel={() => {
-                setShowAuth(false);
-                setQrCodeData(null);
-              }}
-            />
-          )}
         </MobileAppWrapper>
+      )}
+
+      {/* Auth page overlay */}
+      {showAuth && (
+        <AuthPage 
+          qrCodeData={qrCodeData}
+          onLoginSuccess={(user) => {
+            setCurrentUser(user);
+            setCurrentRole(user.role);
+            setShowAuth(false);
+            setQrCodeData(null);
+          }}
+          onCancel={() => {
+            setShowAuth(false);
+            setQrCodeData(null);
+          }}
+        />
       )}
     </div>
   );

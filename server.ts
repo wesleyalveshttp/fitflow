@@ -58,6 +58,18 @@ let stripeConfig: StripeConfig = {
   connectedAt: null,
 };
 
+interface PixConfig {
+  key: string;
+  name: string;
+  city: string;
+}
+
+let pixConfig: PixConfig = {
+  key: "83999564654",
+  name: "Ruth Henrique Feitosa",
+  city: "Sao Paulo",
+};
+
 let stripeClient: Stripe | null = null;
 
 function getStripeClient(): Stripe | null {
@@ -115,6 +127,7 @@ let users = [
     avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150",
     role: "ALUNO" as const,
     gymId: "gym-1",
+    approved: true,
     weight: 82.5,
     height: 1.81,
     imc: 25.2,
@@ -1165,6 +1178,33 @@ app.post("/api/payments/stripe-config", (req, res) => {
   });
 });
 
+// PIX INTEGRATION: CONFIGURATION API
+app.get("/api/payments/pix-config", (req, res) => {
+  res.json(pixConfig);
+});
+
+app.post("/api/payments/pix-config", (req, res) => {
+  const { key, name, city } = req.body;
+  if (!key) {
+    return res.status(400).json({ error: "Chave PIX é obrigatória." });
+  }
+  if (!name) {
+    return res.status(400).json({ error: "Nome do Beneficiário é obrigatório." });
+  }
+  if (!city) {
+    return res.status(400).json({ error: "Cidade é obrigatória." });
+  }
+  pixConfig.key = key.trim();
+  pixConfig.name = name.trim();
+  pixConfig.city = city.trim();
+
+  res.json({
+    success: true,
+    message: "Configuração do PIX atualizada com sucesso!",
+    config: pixConfig
+  });
+});
+
 // STRIPE INTEGRATION: WEBHOOK RECEIVER
 app.post("/api/payments/stripe-webhook", (req, res) => {
   const event = req.body;
@@ -1220,20 +1260,23 @@ app.post("/api/gyms/:id/activate", async (req, res) => {
             price_data: {
               currency: "brl",
               product_data: {
-                name: `Ativação FitFlow Premium - Licença Única`,
-                description: `Taxa única de ativação da plataforma para sua academia. Sem mensalidades! Libera o cadastro de alunos e professores.`,
+                name: `Mensalidade FitFlow Premium - Plano Starter`,
+                description: `Assinatura mensal recorrente para acesso completo à plataforma FitFlow.`,
               },
               unit_amount: price * 100,
+              recurring: {
+                interval: "month"
+              },
             },
             quantity: 1,
           },
         ],
-        mode: "payment",
+        mode: "subscription",
         metadata: {
           gymId: id,
-          plan: "Activation",
+          plan: "Starter",
         },
-        success_url: `${origin}/?ref=stripe_success&plan=Ativação&session_id={CHECKOUT_SESSION_ID}`,
+        success_url: `${origin}/?ref=stripe_success&plan=Starter&session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${origin}/?ref=stripe_cancel`,
       });
 
@@ -1244,6 +1287,17 @@ app.post("/api/gyms/:id/activate", async (req, res) => {
       });
     } catch (err: any) {
       console.error("Erro Stripe:", err);
+      const isAuthError = err.message && (
+        err.message.includes("API Key") || 
+        err.message.includes("ApiKey") || 
+        err.message.includes("Authentication") || 
+        err.type === "StripeAuthenticationError"
+      );
+      if (isAuthError) {
+        return res.status(401).json({
+          error: `Chave Secreta do Stripe Inválida. Por favor, configure uma chave sk_test_... válida na aba Financeiro -> Configuração do PIX/Stripe ou remova-a para usar o simulador.`
+        });
+      }
       return res.status(500).json({ error: `Erro no gateway Stripe: ${err.message}` });
     }
   }
@@ -1292,14 +1346,17 @@ app.post("/api/gyms/:id/subscribe", async (req, res) => {
               currency: "brl",
               product_data: {
                 name: `FitFlow SaaS - Plano ${plan}`,
-                description: `Assinatura mensal para gestão de até ${limit} alunos ativos.`,
+                description: `Assinatura mensal recorrente para gestão de até ${limit} alunos ativos.`,
               },
               unit_amount: price * 100,
+              recurring: {
+                interval: "month"
+              },
             },
             quantity: 1,
           },
         ],
-        mode: "payment",
+        mode: "subscription",
         metadata: {
           gymId: id,
           plan: plan,
@@ -1315,6 +1372,17 @@ app.post("/api/gyms/:id/subscribe", async (req, res) => {
       });
     } catch (err: any) {
       console.error("Erro Stripe:", err);
+      const isAuthError = err.message && (
+        err.message.includes("API Key") || 
+        err.message.includes("ApiKey") || 
+        err.message.includes("Authentication") || 
+        err.type === "StripeAuthenticationError"
+      );
+      if (isAuthError) {
+        return res.status(401).json({
+          error: `Chave Secreta do Stripe Inválida. Por favor, configure uma chave sk_test_... válida na aba Financeiro -> Configuração do PIX/Stripe ou remova-a para usar o simulador.`
+        });
+      }
       return res.status(500).json({ error: `Erro no gateway Stripe: ${err.message}` });
     }
   }

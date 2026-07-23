@@ -8,9 +8,10 @@ import { Dumbbell, Sparkles, Trophy, Users, Shield, ArrowRight, Star, Zap, Shopp
 
 interface LandingPageProps {
   onEnterApp: () => void;
+  onToggleDevSwitcher?: () => void;
 }
 
-export default function LandingPage({ onEnterApp }: LandingPageProps) {
+export default function LandingPage({ onEnterApp, onToggleDevSwitcher }: LandingPageProps) {
   const features = [
     {
       icon: Brain,
@@ -304,6 +305,15 @@ export default function LandingPage({ onEnterApp }: LandingPageProps) {
           <span className="font-bold tracking-wide text-white text-xs">FitFlow Premium SaaS</span>
         </div>
         <p>© 2026 FitFlow Inc. Todos os direitos reservados. Em conformidade com a LGPD.</p>
+        {onToggleDevSwitcher && (
+          <button 
+            type="button"
+            onClick={onToggleDevSwitcher}
+            className="mt-6 text-[8px] text-gray-800 hover:text-gray-500 font-mono transition-colors block mx-auto cursor-pointer"
+          >
+            Dev Switcher [Ativar]
+          </button>
+        )}
       </footer>
     </div>
   );
